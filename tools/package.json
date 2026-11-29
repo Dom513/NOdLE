@@ -1,0 +1,12 @@
+{
+  "name": "nodle-puzzle-tools",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Generates a month of NOdLE daily puzzles",
+  "scripts": {
+    "generate": "node generate_month.js"
+  },
+  "dependencies": {
+    "puppeteer": "^23.0.0"
+  }
+}

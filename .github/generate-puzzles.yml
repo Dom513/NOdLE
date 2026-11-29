@@ -1,0 +1,53 @@
+name: Generate next month's puzzles
+
+on:
+  schedule:
+    - cron: '0 6 20 * *'     # 06:00 UTC on the 20th of every month
+  workflow_dispatch:          # lets you run it manually from the Actions tab
+    inputs:
+      month:
+        description: 'Month to generate (YYYY-MM). Leave blank for next month.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+  pages: write
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install tools
+        working-directory: tools
+        run: npm install
+
+      - name: Generate puzzles
+        working-directory: tools
+        run: node generate_month.js ${{ github.event.inputs.month }}
+
+      - name: Commit and push
+        run: |
+          git config user.name "puzzle-bot"
+          git config user.email "puzzle-bot@users.noreply.github.com"
+          git add puzzles
+          if git diff --cached --quiet; then
+            echo "Nothing to commit."
+          else
+            git commit -m "Add generated daily puzzles"
+            git push
+          fi
+
+      # Pushes made with GITHUB_TOKEN sometimes don't trigger a Pages rebuild,
+      # so ask for one explicitly. Harmless if it isn't needed.
+      - name: Trigger Pages build
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/pages/builds"
