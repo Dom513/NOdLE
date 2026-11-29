@@ -1188,6 +1188,26 @@
         body.tutorial-mode #dev2Nav,
         body.tutorial-mode #puzzleDescription { display: none !important; }
 
+        #dev2Tabs {
+            display: flex; gap: 3px;
+            border: 1px solid #333; border-radius: 7px;
+            padding: 3px;
+            margin-bottom: clamp(4px, 1.5cqw, 8px);
+        }
+        .dev2-tab {
+            flex: 1;
+            font-family: 'Rajdhani', sans-serif; font-weight: 700;
+            font-size: clamp(12px, 3.2cqw, 15px);
+            letter-spacing: 0.12em; text-transform: uppercase;
+            color: #666; background: none; border: none;
+            padding: clamp(5px, 1.5cqw, 8px) 0;
+            cursor: pointer; min-height: unset; line-height: 1;
+            border-radius: 5px;
+            transition: color 0.15s, background 0.15s;
+        }
+        .dev2-tab:hover { color: #ccc; }
+        .dev2-tab.active { color: #1a1a1a; background: #4488ff; }
+        .dev2-tab.active:hover { color: #1a1a1a; }
         #dev2NavBar {
             display: flex; align-items: center; justify-content: space-between;
             width: 100%;
@@ -1907,6 +1927,10 @@
         </div>
         <!-- Dev2 date navigation bar -->
         <div id="dev2Nav">
+            <div id="dev2Tabs">
+                <button class="dev2-tab active" id="dev2TabDaily" type="button">Daily</button>
+                <button class="dev2-tab" id="dev2TabWeekly" type="button">Weekly</button>
+            </div>
             <div id="dev2NavBar">
                 <button class="dev2-nav-arrow" id="dev2NavPrev">&#8249;</button>
                 <div id="dev2NavLabel">—</div>
@@ -7422,6 +7446,7 @@
         let lbMode = 'daily';
 
         async function uploadScore(dateStr, timeMs, hintsUsed, isWeekly) {
+            if (isDevMode2) return; // dev2 is a preview mode — never post to the leaderboard
             const fb = window.nodleFirebase;
             const fs = window.nodleFirestore;
             if (!fb || !fb.db || !fb.uid || !fs) return;
@@ -8116,6 +8141,9 @@
             let dev2DropLevel = 'months'; // 'months' or 'dates'
             let dev2DropMonth = null;     // folder name of currently shown month
             let dev2DropOpen  = false;
+            let dev2Mode      = 'daily';  // 'daily' or 'weekly'
+            const dev2Saved   = { daily: null, weekly: null }; // per-mode state while the other mode is shown
+            let dev2IndexMonths = null;   // months from index.json (shared by both modes)
             let dev2NoOlder   = false;    // true once we've confirmed there are no older months to load
             let dev2NoNewer   = false;    // true once we've confirmed there are no newer months to load
 
@@ -8140,6 +8168,13 @@
                 const [y, m, d] = dateStr.split('-');
                 return `${parseInt(d)} ${MONTH_NAMES_LONG[parseInt(m)-1]} ${y}`;
             }
+            // Weekly puzzles are dated by their Monday, so label them "Week of ..."
+            function dev2FmtLabel(dateStr) {
+                return dev2Mode === 'weekly' ? `Week of ${dev2FmtDate(dateStr)}` : dev2FmtDate(dateStr);
+            }
+            function dev2MonthUrl(folder) {
+                return `${DAILY_BASE}/${folder}${dev2Mode === 'weekly' ? '_puzzles_weekly.json' : '_puzzles.json'}`;
+            }
 
             // Load the next month beyond the oldest/newest puzzle we know about and
             // merge it in. Skips up to 3 missing months (gaps). Returns true if any
@@ -8160,7 +8195,7 @@
                     let puzzles = dev2MonthCache[folder];
                     if (!puzzles) {
                         try {
-                            puzzles = await fetchJson(`${DAILY_BASE}/${folder}_puzzles.json`);
+                            puzzles = await fetchJson(dev2MonthUrl(folder));
                             dev2MonthCache[folder] = puzzles;
                         } catch(e) { continue; } // month file missing — try the next one along
                     }
@@ -8179,7 +8214,7 @@
                 const prev   = document.getElementById('dev2NavPrev');
                 const next   = document.getElementById('dev2NavNext');
                 if (puzzle) {
-                    label.textContent = dev2FmtDate(puzzle.date);
+                    label.textContent = dev2FmtLabel(puzzle.date);
                 }
                 // Arrows stay enabled at the edge of the loaded data so clicking
                 // them can fetch the adjacent month; only disable once we know
@@ -8194,9 +8229,66 @@
                 dev2UpdateBar();
                 const puzzle = dev2AllPuzzles[idx];
                 if (!puzzle) return;
-                loadPuzzle(puzzle);
+                loadPuzzle(dev2Mode === 'weekly'
+                    ? { ...puzzle, weekId: mondayDateToWeekId(puzzle.date) }
+                    : puzzle);
                 showScreen('screenPlay');
             }
+
+            // First load of weekly mode: walk back from the current month to the
+            // newest weekly file, then land on the week that is live today.
+            async function dev2InitWeekly() {
+                const label = document.getElementById('dev2NavLabel');
+                label.textContent = 'Loading...';
+                const today = todayStr();
+                let [y, m] = today.split('-').map(Number);
+                for (let i = 0; i < 6; i++) {
+                    const folder = `${y}_${String(m).padStart(2, '0')}`;
+                    try {
+                        const puzzles = await fetchJson(dev2MonthUrl(folder));
+                        if (Array.isArray(puzzles) && puzzles.length) {
+                            dev2MonthCache[folder] = puzzles;
+                            dev2MergePuzzles(puzzles);
+                            break;
+                        }
+                    } catch(e) { /* no file this month — try the previous one */ }
+                    m--; if (m === 0) { m = 12; y--; }
+                }
+                if (dev2Mode !== 'weekly') return; // user switched away while loading
+                if (dev2AllPuzzles.length === 0) {
+                    dev2NoOlder = dev2NoNewer = true;
+                    label.textContent = 'No weekly puzzles found';
+                    dev2UpdateBar();
+                    return;
+                }
+                const i = dev2AllPuzzles.findIndex(p => p.date <= today); // newest Monday on/before today
+                dev2LoadPuzzle(i === -1 ? 0 : i);
+            }
+
+            function dev2SwitchMode(mode) {
+                if (mode === dev2Mode) return;
+                dev2CloseDropdown();
+                // Stash the current mode's state so switching back is instant
+                dev2Saved[dev2Mode] = { all: dev2AllPuzzles, idx: dev2Idx, cache: dev2MonthCache,
+                                        noOlder: dev2NoOlder, noNewer: dev2NoNewer };
+                dev2Mode = mode;
+                document.getElementById('dev2TabDaily').classList.toggle('active', mode === 'daily');
+                document.getElementById('dev2TabWeekly').classList.toggle('active', mode === 'weekly');
+                const st = dev2Saved[mode];
+                if (st && st.all.length > 0) {
+                    dev2AllPuzzles = st.all; dev2Idx = st.idx; dev2MonthCache = st.cache;
+                    dev2NoOlder = st.noOlder; dev2NoNewer = st.noNewer;
+                    if (dev2IndexMonths && !dev2MonthCache['__index__']) dev2MonthCache['__index__'] = dev2IndexMonths;
+                    dev2LoadPuzzle(dev2Idx);
+                } else {
+                    dev2AllPuzzles = []; dev2Idx = 0; dev2MonthCache = {};
+                    dev2NoOlder = false; dev2NoNewer = false;
+                    if (dev2IndexMonths) dev2MonthCache['__index__'] = dev2IndexMonths;
+                    dev2InitWeekly();
+                }
+            }
+            document.getElementById('dev2TabDaily').addEventListener('click',  () => dev2SwitchMode('daily'));
+            document.getElementById('dev2TabWeekly').addEventListener('click', () => dev2SwitchMode('weekly'));
 
             function dev2CloseDropdown() {
                 dev2DropOpen = false;
@@ -8235,12 +8327,12 @@
                     puzzles = dev2MonthCache[folder];
                 } else {
                     try {
-                        puzzles = await fetchJson(`${DAILY_BASE}/${folder}_puzzles.json`);
+                        puzzles = await fetchJson(dev2MonthUrl(folder));
                         dev2MonthCache[folder] = puzzles;
                         // Merge any new puzzles into dev2AllPuzzles (keeps dev2Idx valid)
                         dev2MergePuzzles(puzzles);
                     } catch(e) {
-                        drop.innerHTML = `<div class="dev2-nav-loading">Could not load ${label}.</div>`;
+                        drop.innerHTML = `<div class="dev2-nav-loading">${dev2Mode === 'weekly' ? 'No weekly puzzles for' : 'Could not load'} ${label}.</div>`;
                         return;
                     }
                 }
@@ -8270,7 +8362,7 @@
                 items.forEach(puzzle => {
                     const item = document.createElement('div');
                     item.className = 'dev2-nav-item';
-                    const dateLabel = dev2FmtDate(puzzle.date);
+                    const dateLabel = dev2FmtLabel(puzzle.date);
                     const isCurrent = puzzle.date === (dev2AllPuzzles[dev2Idx] || {}).date;
                     item.innerHTML = `<span class="dev2-nav-item-label">${dateLabel}</span>` +
                         `<span class="dev2-nav-item-badge" style="${isCurrent ? 'color:#4488ff' : ''}">${isCurrent ? '▶' : '→'}</span>`;
@@ -8355,6 +8447,7 @@
                     // Also fetch the month index so the dropdown can show all months
                     fetchJson(`${DAILY_BASE}/index.json`).then(months => {
                         dev2MonthCache['__index__'] = months;
+                        dev2IndexMonths = months;
                     }).catch(() => {});
 
                     // Start on today's puzzle (or the closest past date if today isn't published)
