@@ -8116,6 +8116,22 @@
             let dev2DropLevel = 'months'; // 'months' or 'dates'
             let dev2DropMonth = null;     // folder name of currently shown month
             let dev2DropOpen  = false;
+            let dev2NoOlder   = false;    // true once we've confirmed there are no older months to load
+            let dev2NoNewer   = false;    // true once we've confirmed there are no newer months to load
+
+            // Merge a month's puzzles into the flat list (newest-first), keeping
+            // dev2Idx pointing at the same puzzle even if the array shifts.
+            function dev2MergePuzzles(puzzles) {
+                const currentDate = (dev2AllPuzzles[dev2Idx] || {}).date;
+                puzzles.forEach(p => {
+                    if (!dev2AllPuzzles.find(x => x.date === p.date)) dev2AllPuzzles.push(p);
+                });
+                dev2AllPuzzles.sort((a, b) => b.date.localeCompare(a.date));
+                if (currentDate) {
+                    const i = dev2AllPuzzles.findIndex(p => p.date === currentDate);
+                    dev2Idx = i === -1 ? 0 : i;
+                }
+            }
 
             const MONTH_NAMES_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
             const MONTH_NAMES_LONG  = ['January','February','March','April','May','June','July','August','September','October','November','December'];
@@ -8125,49 +8141,36 @@
                 return `${parseInt(d)} ${MONTH_NAMES_LONG[parseInt(m)-1]} ${y}`;
             }
 
-            // Fetch the month immediately before/after the current boundary and merge puzzles in
+            // Load the next month beyond the oldest/newest puzzle we know about and
+            // merge it in. Skips up to 3 missing months (gaps). Returns true if any
+            // new puzzles were added; otherwise marks that direction as exhausted.
             async function dev2FetchAdjacentMonth(direction) {
-                // Determine the boundary date
+                if (direction === 'older' ? dev2NoOlder : dev2NoNewer) return false;
                 const boundaryDate = direction === 'older'
                     ? dev2AllPuzzles[dev2AllPuzzles.length - 1].date  // oldest known
-                    : dev2AllPuzzles[0].date;                          // newest known (today)
+                    : dev2AllPuzzles[0].date;                          // newest known
+                let [y, m] = boundaryDate.split('-').map(Number);
+                const step = direction === 'older' ? -1 : 1;
 
-                const [y, m] = boundaryDate.split('-').map(Number);
-
-                let targetYear, targetMonth;
-                if (direction === 'older') {
-                    targetMonth = m === 1 ? 12 : m - 1;
-                    targetYear  = m === 1 ? y - 1 : y;
-                } else {
-                    targetMonth = m === 12 ? 1 : m + 1;
-                    targetYear  = m === 12 ? y + 1 : y;
-                }
-
-                const folder = `${targetYear}_${String(targetMonth).padStart(2, '0')}`;
-                if (dev2MonthCache[folder]) return; // already loaded
-
-                try {
-                    const puzzles = await fetchJson(`${DAILY_BASE}/${folder}_puzzles.json`);
-                    dev2MonthCache[folder] = puzzles;
-                    puzzles
-                        .filter(p => !dev2AllPuzzles.find(x => x.date === p.date))
-                        .forEach(p => dev2AllPuzzles.push(p));
-                    dev2AllPuzzles.sort((a, b) => b.date.localeCompare(a.date));
-                    // Recompute dev2Idx since array may have shifted
-                    const currentDate = (dev2AllPuzzles[dev2Idx] || {}).date;
-                    if (currentDate) {
-                        dev2Idx = dev2AllPuzzles.findIndex(p => p.date === currentDate);
-                        if (dev2Idx === -1) dev2Idx = 0;
+                for (let tries = 0; tries < 3; tries++) {
+                    m += step;
+                    if (m === 0)  { m = 12; y--; }
+                    if (m === 13) { m = 1;  y++; }
+                    const folder = `${y}_${String(m).padStart(2, '0')}`;
+                    let puzzles = dev2MonthCache[folder];
+                    if (!puzzles) {
+                        try {
+                            puzzles = await fetchJson(`${DAILY_BASE}/${folder}_puzzles.json`);
+                            dev2MonthCache[folder] = puzzles;
+                        } catch(e) { continue; } // month file missing — try the next one along
                     }
-                    dev2UpdateBar();
-                } catch(e) {
-                    // Month doesn't exist — disable the arrow permanently
-                    if (direction === 'older') {
-                        document.getElementById('dev2NavPrev').disabled = true;
-                    } else {
-                        document.getElementById('dev2NavNext').disabled = true;
-                    }
+                    if (!Array.isArray(puzzles) || puzzles.length === 0) continue;
+                    const before = dev2AllPuzzles.length;
+                    dev2MergePuzzles(puzzles);
+                    if (dev2AllPuzzles.length > before) return true;
                 }
+                if (direction === 'older') dev2NoOlder = true; else dev2NoNewer = true;
+                return false;
             }
 
             function dev2UpdateBar() {
@@ -8178,8 +8181,11 @@
                 if (puzzle) {
                     label.textContent = dev2FmtDate(puzzle.date);
                 }
-                prev.disabled = dev2Idx >= dev2AllPuzzles.length - 1;
-                next.disabled = dev2Idx <= 0;
+                // Arrows stay enabled at the edge of the loaded data so clicking
+                // them can fetch the adjacent month; only disable once we know
+                // there is nothing further in that direction.
+                prev.disabled = dev2NoOlder && dev2Idx >= dev2AllPuzzles.length - 1;
+                next.disabled = dev2NoNewer && dev2Idx <= 0;
                 label.classList.toggle('open', dev2DropOpen);
             }
 
@@ -8231,12 +8237,8 @@
                     try {
                         puzzles = await fetchJson(`${DAILY_BASE}/${folder}_puzzles.json`);
                         dev2MonthCache[folder] = puzzles;
-                        // Merge any new puzzles into dev2AllPuzzles
-                        puzzles.forEach(p => {
-                            if (!dev2AllPuzzles.find(x => x.date === p.date))
-                                dev2AllPuzzles.push(p);
-                        });
-                        dev2AllPuzzles.sort((a, b) => b.date.localeCompare(a.date));
+                        // Merge any new puzzles into dev2AllPuzzles (keeps dev2Idx valid)
+                        dev2MergePuzzles(puzzles);
                     } catch(e) {
                         drop.innerHTML = `<div class="dev2-nav-loading">Could not load ${label}.</div>`;
                         return;
@@ -8300,7 +8302,11 @@
             document.addEventListener('click', (e) => {
                 if (!dev2DropOpen) return;
                 const nav = document.getElementById('dev2Nav');
-                if (!nav.contains(e.target)) dev2CloseDropdown();
+                // composedPath() is captured when the click is dispatched, so it still
+                // includes dropdown rows that were re-rendered (and detached) by their
+                // own click handlers. Using nav.contains(e.target) here closed the
+                // dropdown immediately after tapping a month.
+                if (!e.composedPath().includes(nav)) dev2CloseDropdown();
             });
 
             // Prev = older puzzle (higher index in newest-first array)
@@ -8311,6 +8317,7 @@
                     // At the oldest known puzzle — try to fetch the previous month
                     await dev2FetchAdjacentMonth('older');
                     if (dev2Idx < dev2AllPuzzles.length - 1) dev2LoadPuzzle(dev2Idx + 1);
+                    else dev2UpdateBar();
                 }
             });
             // Next = newer puzzle (lower index)
@@ -8321,6 +8328,7 @@
                     // At today — try to fetch a newer month (shouldn't normally happen)
                     await dev2FetchAdjacentMonth('newer');
                     if (dev2Idx > 0) dev2LoadPuzzle(dev2Idx - 1);
+                    else dev2UpdateBar();
                 }
             });
 
