@@ -5936,7 +5936,7 @@
         }
 
         function markSolved(dateStr, timeMs) {
-            if (isDevMode) return; // dev=1 — never write to localStorage
+            if (isDevMode || isDevMode2) return; // dev=1 / dev=2 — never write solves to localStorage
             if (dateStr.startsWith('unlimited-')) return; // unlimited puzzles never persist
             if (getSolvedData(dateStr)) return; // already solved — never overwrite (covers dev2 too)
             // Live = solved while it was still today's daily / this week's weekly.
